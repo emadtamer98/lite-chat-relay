@@ -21,6 +21,29 @@ function broadcastAll(payload, excludeId = null) {
   }
 }
 
+function buildVoiceRoomsSnapshot() {
+  const rooms = {};
+  for (const [id, client] of clients.entries()) {
+    if (!client.voice) continue;
+    const key = `${client.voice.spaceId}:${client.voice.roomId}`;
+    if (!rooms[key]) rooms[key] = [];
+    rooms[key].push({
+      peerId: id,
+      name: client.voice.name || client.name || "Squad Member",
+      avatar: client.voice.avatar || client.avatar || "preset:emerald",
+      speaking: Boolean(client.voice.speaking),
+    });
+  }
+  return rooms;
+}
+
+function broadcastVoiceRoster() {
+  broadcastAll({
+    type: "VOICE_ROSTER",
+    rooms: buildVoiceRoomsSnapshot(),
+  });
+}
+
 function getVoicePeersInRoom(spaceId, roomId, excludeId = null) {
   const peers = [];
   for (const [id, client] of clients.entries()) {
@@ -56,6 +79,8 @@ function leaveCurrentVoice(clientId, current) {
       });
     }
   }
+
+  broadcastVoiceRoster();
 }
 
 wss.on("connection", (ws) => {
@@ -70,6 +95,7 @@ wss.on("connection", (ws) => {
   });
 
   sendJson(ws, { type: "WELCOME", clientId });
+  sendJson(ws, { type: "VOICE_ROSTER", rooms: buildVoiceRoomsSnapshot() });
 
   ws.on("message", (data) => {
     let msg;
@@ -122,7 +148,6 @@ wss.on("connection", (ws) => {
         avatar: msg.avatar || current.avatar || "preset:emerald",
       };
 
-      // Send existing peers in this voice room to the newly joined client
       const existingPeers = getVoicePeersInRoom(spaceId, roomId, clientId);
       sendJson(ws, {
         type: "VOICE_PEERS",
@@ -131,15 +156,14 @@ wss.on("connection", (ws) => {
         peers: existingPeers,
       });
 
-      // Save voice state for this client
       current.voice = {
         spaceId,
         roomId,
         name: peerInfo.name,
         avatar: peerInfo.avatar,
+        speaking: false,
       };
 
-      // Notify other clients that this peer joined
       for (const [id, client] of clients.entries()) {
         if (id === clientId) continue;
         if (client.ws.readyState === 1) {
@@ -151,6 +175,25 @@ wss.on("connection", (ws) => {
           });
         }
       }
+
+      broadcastVoiceRoster();
+      return;
+    }
+
+    if (msg.type === "VOICE_SPEAKING") {
+      if (current.voice) {
+        current.voice.speaking = Boolean(msg.speaking);
+      }
+      broadcastAll(
+        {
+          type: "VOICE_SPEAKING",
+          peerId: clientId,
+          spaceId: msg.spaceId || current.voice?.spaceId || current.spaceId,
+          roomId: msg.roomId || current.voice?.roomId || current.roomId,
+          speaking: Boolean(msg.speaking),
+        },
+        clientId
+      );
       return;
     }
 
